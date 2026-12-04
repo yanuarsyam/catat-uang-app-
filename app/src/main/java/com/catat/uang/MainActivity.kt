@@ -452,8 +452,10 @@ fun DashboardScreen(viewModel: FinanceViewModel) {
                 categories = categories,
                 formatter = formatter,
                 onDismiss = {
-                    ReceiptStorage.deleteReceiptFile(prefillReceiptPath)
-                    pendingMultiScan = null
+                    if (pendingMultiScan != null) {
+                        ReceiptStorage.deleteReceiptFile(prefillReceiptPath)
+                        pendingMultiScan = null
+                    }
                 },
                 onSaveSingleTotal = {
                     pendingMultiScan = null

@@ -146,7 +146,6 @@ fun MultiItemScanDialog(
                     val acc = selectedAccount ?: return@Button
                     val chosen = selections.filter { it.selected }.map { it.item to it.categoryId }
                     onSaveSplitItems(acc.id, chosen)
-                    onDismiss()
                 }
             ) { Text("Pecah & Simpan") }
         },
