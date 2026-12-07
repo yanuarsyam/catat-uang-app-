@@ -13,8 +13,8 @@ android {
         applicationId = "com.catat.uang"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.6.3"
+        versionCode = 11
+        versionName = "1.6.4"
 
         val geminiApiKey = System.getenv("GEMINI_API_KEY") ?: ""
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
