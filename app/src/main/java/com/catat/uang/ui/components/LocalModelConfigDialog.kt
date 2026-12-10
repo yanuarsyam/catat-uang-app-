@@ -74,7 +74,7 @@ fun LocalModelConfigDialog(onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Status: " + if (exists) "Tersedia ($sizeMb MB)" else "File tidak ditemukan",
+                    text = "Status: " + if (exists) "Tersedia ($sizeMb MB)" else "File tidak ditemukan",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (exists) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                 )
@@ -89,7 +89,10 @@ fun LocalModelConfigDialog(onDismiss: () -> Unit) {
 
                 OutlinedTextField(
                     value = pathInput,
-                    onValueChange = { pathInput = it; statusMsg = null },
+                    onValueChange = { newText: String ->
+                        pathInput = newText
+                        statusMsg = null
+                    },
                     label = { Text("Jalur Absolut File Model") },
                     singleLine = true,
                     enabled = !isCopying,
@@ -97,7 +100,7 @@ fun LocalModelConfigDialog(onDismiss: () -> Unit) {
                 )
 
                 if (statusMsg != null) {
-                    Text(statusMsg!!, style = MaterialTheme.typography.bodySmall)
+                    Text(text = statusMsg!!, style = MaterialTheme.typography.bodySmall)
                 }
             }
         },
