@@ -1,5 +1,7 @@
 package com.catat.uang
 
+import com.catat.uang.ui.components.LocalModelConfigDialog
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -412,8 +414,7 @@ fun DashboardScreen(viewModel: FinanceViewModel) {
             )
         }
         if (showApiKeyDialog) {
-            ApiKeyDialog(
-                initialKey = ReceiptScanner.getApiKey(context),
+            LocalModelConfigDialog(onDismiss = { showApiKeyDialog = false }),
                 onDismiss = { showApiKeyDialog = false },
                 onSave = { key ->
                     ReceiptScanner.saveApiKey(context, key)
