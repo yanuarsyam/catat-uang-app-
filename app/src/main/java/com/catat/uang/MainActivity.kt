@@ -413,15 +413,9 @@ fun DashboardScreen(viewModel: FinanceViewModel) {
                 onGalleryClick = { showScanChoiceDialog = false; galleryLauncher.launch("image/*") }
             )
         }
-        if (showApiKeyDialog) {
-        LocalModelConfigDialog(onDismiss = { showApiKeyDialog = false })
-    }),
-                onDismiss = { showApiKeyDialog = false },
-                onSave = { key ->
-                    ReceiptScanner.saveApiKey(context, key)
-                    Toast.makeText(context, "API Key tersimpan", Toast.LENGTH_SHORT).show()
-                    showApiKeyDialog = false
-                }
+            if (showApiKeyDialog) {
+                LocalModelConfigDialog(onDismiss = { showApiKeyDialog = false })
+            }
             )
         }
         if (showSecurityDialog) {
