@@ -416,7 +416,6 @@ fun DashboardScreen(viewModel: FinanceViewModel) {
             if (showApiKeyDialog) {
                 LocalModelConfigDialog(onDismiss = { showApiKeyDialog = false })
             }
-            )
         }
         if (showSecurityDialog) {
             SecuritySettingsDialog(onDismiss = { showSecurityDialog = false })
