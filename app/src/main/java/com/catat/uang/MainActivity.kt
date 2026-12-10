@@ -414,7 +414,8 @@ fun DashboardScreen(viewModel: FinanceViewModel) {
             )
         }
         if (showApiKeyDialog) {
-            LocalModelConfigDialog(onDismiss = { showApiKeyDialog = false }),
+        LocalModelConfigDialog(onDismiss = { showApiKeyDialog = false })
+    }),
                 onDismiss = { showApiKeyDialog = false },
                 onSave = { key ->
                     ReceiptScanner.saveApiKey(context, key)
