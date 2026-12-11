@@ -76,5 +76,5 @@ dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
 
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.1.0-alpha01")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
 }
