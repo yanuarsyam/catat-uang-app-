@@ -3,7 +3,6 @@ package com.catat.uang.util
 import android.content.Context
 import android.net.Uri
 import com.google.ai.edge.litertlm.Backend
-import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
@@ -132,7 +131,7 @@ object ReceiptScanner {
                 val conv = eng.createConversation(ConversationConfig())
                 try {
                     val reply = conv.sendMessage(
-                        Message.of(Contents.of(listOf(Contents.Text(prompt))))
+                        Message.of(prompt)
                     )
                     val raw = reply.toString()
                     val s = raw.indexOf('{')
