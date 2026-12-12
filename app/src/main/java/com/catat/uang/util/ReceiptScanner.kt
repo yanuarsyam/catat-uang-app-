@@ -96,11 +96,10 @@ object ReceiptScanner {
     }
 
     private fun runLocalLlmJson(
-        context: Context,
         modelPath: String,
         ocrText: String,
         availableCategories: List<String>
-    ): JSONObject? {
+    ): ParsedReceipt? {
         val categoryHint = if (availableCategories.isNotEmpty()) {
             "Pilih category dari: ${availableCategories.joinToString(", ")}."
         } else {
@@ -115,7 +114,7 @@ object ReceiptScanner {
             $ocrText
         """.trimIndent()
 
-        val cachePath = context.cacheDir.path
+        val cachePath = File(modelPath).parentFile?.let { File(it, "litert_cache").apply { mkdirs() }.path } ?: ""
         val backends = listOf(Backend.GPU(), Backend.CPU())
 
         for (selectedBackend in backends) {
@@ -125,7 +124,7 @@ object ReceiptScanner {
                 val config = EngineConfig(
                     modelPath = modelPath,
                     backend = selectedBackend,
-                    cacheDir = cachePath
+                    cacheDir = cachePath.ifEmpty { null }
                 )
                 val eng = Engine(config)
                 eng.initialize()
@@ -138,12 +137,36 @@ object ReceiptScanner {
                     val startIdx = raw.indexOf('{')
                     val endIdx = raw.lastIndexOf('}')
                     if (startIdx >= 0 && endIdx > startIdx) {
-                        val jsonStr = raw.substring(startIdx, endIdx + 1)
-                        return JSONObject(jsonStr)
+                        val obj = JSONObject(raw.substring(startIdx, endIdx + 1))
+                        val merchant = obj.optString("merchant", "Belanja").ifBlank { "Belanja" }
+                        val itemsArr = obj.optJSONArray("items")
+                        val items = mutableListOf<ParsedReceiptItem>()
+
+                        if (itemsArr != null) {
+                            for (i in 0 until itemsArr.length()) {
+                                val item = itemsArr.optJSONObject(i) ?: continue
+                                val name = item.optString("name", "").trim()
+                                val price = parseAmount(item, "price")
+                                val cat = item.optString("suggestedCategory", "Lainnya").ifBlank { "Lainnya" }
+                                if (name.isNotEmpty() && price > 0L) {
+                                    items.add(ParsedReceiptItem(name = name, amount = price, suggestedCategory = cat))
+                                }
+                            }
+                        }
+
+                        val total = if (items.isNotEmpty()) items.sumOf { it.amount } else parseAmount(obj, "total")
+                        if (items.isNotEmpty() || total > 0L) {
+                            return ParsedReceipt(
+                                merchant = merchant,
+                                totalAmount = total,
+                                items = items,
+                                rawText = ocrText
+                            )
+                        }
                     }
                 }
             } catch (_: Throwable) {
-                // Coba backend berikutnya (GPU -> CPU) atau fallback Regex
+                // Lanjut ke backend berikutnya (GPU -> CPU) atau fallback Regex
             } finally {
                 if (initialized && engine != null) {
                     try {
