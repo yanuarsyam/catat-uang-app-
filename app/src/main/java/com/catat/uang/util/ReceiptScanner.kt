@@ -156,11 +156,12 @@ object ReceiptScanner {
 
                         val total = if (items.isNotEmpty()) items.sumOf { it.amount } else parseAmount(obj, "total")
                         if (items.isNotEmpty() || total > 0L) {
+                            val engineLabel = if (selectedBackend is Backend.GPU) "LiteRT-LM GPU" else "LiteRT-LM CPU"
                             return ParsedReceipt(
                                 merchant = merchant,
                                 totalAmount = total,
                                 items = items,
-                                rawText = ocrText
+                                sourceEngine = engineLabel
                             )
                         }
                     }
