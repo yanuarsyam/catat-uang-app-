@@ -96,95 +96,64 @@ object ReceiptScanner {
     }
 
     private fun runLocalLlmJson(
+        context: Context,
         modelPath: String,
         ocrText: String,
-        cats: List<String>
-    ): ParsedReceipt? {
-        var engine: Engine? = null
-        var initialized = false
-        return try {
-            val future = llmExecutor.submit<ParsedReceipt?> {
-                val catHint = if (cats.isNotEmpty()) {
-                    "Pilih 'category' dari: ${cats.joinToString(", ")}."
-                } else {
-                    "Isi 'category' bahasa Indonesia."
-                }
-                val prompt = """
-                    Ekstrak teks struk berikut menjadi JSON saja tanpa penjelasan tambahan:
-                    {"merchant":"Nama toko","total":0,"items":[{"name":"Barang","amount":0,"category":"Kategori"}]}
-                    'total' adalah total akhir bayar (angka integer Rupiah, abaikan SKU/barcode).
-                    'amount' adalah harga akhir item dalam angka integer Rupiah.
-                    $catHint
-                    Teks struk:
-                    $ocrText
-                """.trimIndent()
+        availableCategories: List<String>
+    ): JSONObject? {
+        val categoryHint = if (availableCategories.isNotEmpty()) {
+            "Pilih category dari: ${availableCategories.joinToString(", ")}."
+        } else {
+            "Isi category yang paling sesuai."
+        }
 
+        val prompt = """
+            Ekstrak data struk belanja berikut menjadi JSON valid tanpa teks tambahan.
+            Format wajib: {"merchant": "nama toko", "date": "YYYY-MM-DD", "items": [{"name": "nama barang", "price": 10000, "suggestedCategory": "kategori"}], "total": 10000}
+            $categoryHint
+            Teks struk:
+            $ocrText
+        """.trimIndent()
+
+        val cachePath = context.cacheDir.path
+        val backends = listOf(Backend.GPU(), Backend.CPU())
+
+        for (selectedBackend in backends) {
+            var engine: Engine? = null
+            var initialized = false
+            try {
                 val config = EngineConfig(
                     modelPath = modelPath,
-                    backend = Backend.CPU()
+                    backend = selectedBackend,
+                    cacheDir = cachePath
                 )
                 val eng = Engine(config)
                 eng.initialize()
                 engine = eng
                 initialized = true
 
-                val conv = eng.createConversation(ConversationConfig())
-                try {
-                    val reply = conv.sendMessage(
-                        Message.of(prompt)
-                    )
-                    val raw = reply.toString()
-                    val s = raw.indexOf('{')
-                    val e = raw.lastIndexOf('}')
-                    if (s == -1 || e <= s) return@submit null
-
-                    val obj = JSONObject(raw.substring(s, e + 1))
-                    val merchant = obj.optString("merchant", "Belanja Struk")
-                        .trim().ifEmpty { "Belanja Struk" }
-                    var total = parseAmount(obj, "total")
-                    val items = mutableListOf<ParsedReceiptItem>()
-                    val arr = obj.optJSONArray("items")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val it = arr.optJSONObject(i) ?: continue
-                            val n = it.optString("name", "").trim()
-                            val a = parseAmount(it, "amount")
-                            if (n.isNotEmpty() && a > 0L) {
-                                items.add(
-                                    ParsedReceiptItem(
-                                        name = n,
-                                        amount = a,
-                                        suggestedCategory = it.optString("category", "").trim()
-                                    )
-                                )
-                            }
-                        }
+                eng.createConversation(ConversationConfig()).use { conv ->
+                    val resp = conv.sendMessage(Message.of(prompt))
+                    val raw = resp.toString()
+                    val startIdx = raw.indexOf('{')
+                    val endIdx = raw.lastIndexOf('}')
+                    if (startIdx >= 0 && endIdx > startIdx) {
+                        val jsonStr = raw.substring(startIdx, endIdx + 1)
+                        return JSONObject(jsonStr)
                     }
-                    if (total <= 0L && items.isNotEmpty()) total = items.sumOf { it.amount }
-                    if (total <= 0L) return@submit null
-
-                    ParsedReceipt(
-                        totalAmount = total,
-                        merchant = merchant,
-                        sourceEngine = "LiteRT-LM Lokal",
-                        items = items
-                    )
-                } finally {
-                    try { conv.close() } catch (_: Exception) {}
+                }
+            } catch (_: Throwable) {
+                // Coba backend berikutnya (GPU -> CPU) atau fallback Regex
+            } finally {
+                if (initialized && engine != null) {
+                    try {
+                        engine.close()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
-            future.get()
-        } catch (_: Exception) {
-            null
-        } finally {
-            if (initialized && engine != null) {
-                try {
-                    llmExecutor.submit {
-                        try { engine?.close() } catch (_: Exception) {}
-                    }.get()
-                } catch (_: Exception) {}
-            }
         }
+        return null
     }
 
     private fun parseAmount(obj: JSONObject, key: String): Long {
