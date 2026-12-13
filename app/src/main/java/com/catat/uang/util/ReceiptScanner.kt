@@ -32,6 +32,11 @@ data class ParsedReceipt(
 )
 
 object ReceiptScanner {
+    private var cachedEngine: Engine? = null
+    private var cachedModelPath: String? = null
+    private var cachedBackendLabel: String = "LiteRT-LM"
+    private val engineLock = Any()
+
     private const val PREF_NAME = "catat_uang_prefs"
     private const val KEY_GEMINI = "gemini_api_key"
     private const val KEY_MODEL_PATH = "local_llm_model_path"
@@ -95,89 +100,132 @@ object ReceiptScanner {
         }
     }
 
+    private fun cleanOcrForPrompt(raw: String): String {
+        val cleaned = raw.lines()
+            .map { it.trim() }
+            .filter { line ->
+                line.isNotEmpty() && !line.matches(Regex("^[-=*_~.#]{3,}$"))
+            }
+            .joinToString("
+")
+        return if (cleaned.length > 1400) cleaned.take(1400) else cleaned
+    }
+
+    private fun getOrCreateEngine(modelPath: String): Pair<Engine, String>? {
+        synchronized(engineLock) {
+            val existing = cachedEngine
+            if (existing != null && cachedModelPath == modelPath) {
+                return existing to cachedBackendLabel
+            }
+
+            if (existing != null) {
+                try { existing.close() } catch (_: Throwable) {}
+                cachedEngine = null
+                cachedModelPath = null
+            }
+
+            val cachePath = File(modelPath).parentFile?.let {
+                File(it, "litert_cache").apply { mkdirs() }.path
+            }
+
+            val candidates = listOf(
+                Backend.GPU() to "LiteRT-LM GPU",
+                Backend.CPU() to "LiteRT-LM CPU"
+            )
+
+            for ((backend, label) in candidates) {
+                try {
+                    val config = EngineConfig(
+                        modelPath = modelPath,
+                        backend = backend,
+                        cacheDir = cachePath
+                    )
+                    val eng = Engine(config)
+                    eng.initialize()
+                    cachedEngine = eng
+                    cachedModelPath = modelPath
+                    cachedBackendLabel = label
+                    return eng to label
+                } catch (_: Throwable) {
+                    // Coba kandidat backend berikutnya
+                }
+            }
+            return null
+        }
+    }
+
+    private fun resetCachedEngine() {
+        synchronized(engineLock) {
+            try { cachedEngine?.close() } catch (_: Throwable) {}
+            cachedEngine = null
+            cachedModelPath = null
+        }
+    }
+
     private fun runLocalLlmJson(
         modelPath: String,
         ocrText: String,
         availableCategories: List<String>
     ): ParsedReceipt? {
+        val compactOcr = cleanOcrForPrompt(ocrText)
+        if (compactOcr.isBlank()) return null
+
         val categoryHint = if (availableCategories.isNotEmpty()) {
-            "Pilih category dari: ${availableCategories.joinToString(", ")}."
+            "Kategori: ${availableCategories.joinToString(", ")}."
         } else {
-            "Isi category yang paling sesuai."
+            ""
         }
 
         val prompt = """
-            Ekstrak data struk belanja berikut menjadi JSON valid tanpa teks tambahan.
-            Format wajib: {"merchant": "nama toko", "date": "YYYY-MM-DD", "items": [{"name": "nama barang", "price": 10000, "suggestedCategory": "kategori"}], "total": 10000}
+            Ubah struk berikut ke JSON valid satu baris tanpa penjelasan.
+            Format: {"merchant":"toko","items":[{"name":"item","price":10000,"suggestedCategory":"kategori"}],"total":10000}
             $categoryHint
-            Teks struk:
-            $ocrText
+            Struk:
+            $compactOcr
         """.trimIndent()
 
-        val cachePath = File(modelPath).parentFile?.let { File(it, "litert_cache").apply { mkdirs() }.path } ?: ""
-        val backends = listOf(Backend.GPU(), Backend.CPU())
+        val (eng, engineLabel) = getOrCreateEngine(modelPath) ?: return null
 
-        for (selectedBackend in backends) {
-            var engine: Engine? = null
-            var initialized = false
-            try {
-                val config = EngineConfig(
-                    modelPath = modelPath,
-                    backend = selectedBackend,
-                    cacheDir = cachePath.ifEmpty { null }
-                )
-                val eng = Engine(config)
-                eng.initialize()
-                engine = eng
-                initialized = true
+        return try {
+            eng.createConversation(ConversationConfig()).use { conv ->
+                val resp = conv.sendMessage(Message.of(prompt))
+                val raw = resp.toString()
+                val startIdx = raw.indexOf('{')
+                val endIdx = raw.lastIndexOf('}')
+                if (startIdx >= 0 && endIdx > startIdx) {
+                    val obj = JSONObject(raw.substring(startIdx, endIdx + 1))
+                    val merchant = obj.optString("merchant", "Belanja").ifBlank { "Belanja" }
+                    val itemsArr = obj.optJSONArray("items")
+                    val items = mutableListOf<ParsedReceiptItem>()
 
-                eng.createConversation(ConversationConfig()).use { conv ->
-                    val resp = conv.sendMessage(Message.of(prompt))
-                    val raw = resp.toString()
-                    val startIdx = raw.indexOf('{')
-                    val endIdx = raw.lastIndexOf('}')
-                    if (startIdx >= 0 && endIdx > startIdx) {
-                        val obj = JSONObject(raw.substring(startIdx, endIdx + 1))
-                        val merchant = obj.optString("merchant", "Belanja").ifBlank { "Belanja" }
-                        val itemsArr = obj.optJSONArray("items")
-                        val items = mutableListOf<ParsedReceiptItem>()
-
-                        if (itemsArr != null) {
-                            for (i in 0 until itemsArr.length()) {
-                                val item = itemsArr.optJSONObject(i) ?: continue
-                                val name = item.optString("name", "").trim()
-                                val price = parseAmount(item, "price")
-                                val cat = item.optString("suggestedCategory", "Lainnya").ifBlank { "Lainnya" }
-                                if (name.isNotEmpty() && price > 0L) {
-                                    items.add(ParsedReceiptItem(name = name, amount = price, suggestedCategory = cat))
-                                }
+                    if (itemsArr != null) {
+                        for (i in 0 until itemsArr.length()) {
+                            val item = itemsArr.optJSONObject(i) ?: continue
+                            val name = item.optString("name", "").trim()
+                            val price = parseAmount(item, "price")
+                            val cat = item.optString("suggestedCategory", "Lainnya").ifBlank { "Lainnya" }
+                            if (name.isNotEmpty() && price > 0L) {
+                                items.add(ParsedReceiptItem(name = name, amount = price, suggestedCategory = cat))
                             }
                         }
-
-                        val total = if (items.isNotEmpty()) items.sumOf { it.amount } else parseAmount(obj, "total")
-                        if (items.isNotEmpty() || total > 0L) {
-                            val engineLabel = if (selectedBackend is Backend.GPU) "LiteRT-LM GPU" else "LiteRT-LM CPU"
-                            return ParsedReceipt(
-                                merchant = merchant,
-                                totalAmount = total,
-                                items = items,
-                                sourceEngine = engineLabel
-                            )
-                        }
                     }
-                }
-            } catch (_: Throwable) {
-                // Lanjut ke backend berikutnya (GPU -> CPU) atau fallback Regex
-            } finally {
-                if (initialized && engine != null) {
-                    try {
-                        engine.close()
-                    } catch (_: Throwable) {
+
+                    val total = if (items.isNotEmpty()) items.sumOf { it.amount } else parseAmount(obj, "total")
+                    if (items.isNotEmpty() || total > 0L) {
+                        return ParsedReceipt(
+                            merchant = merchant,
+                            totalAmount = total,
+                            items = items,
+                            sourceEngine = engineLabel
+                        )
                     }
                 }
             }
+            null
+        } catch (_: Throwable) {
+            resetCachedEngine()
+            null
         }
-        return null
     }
 
     private fun parseAmount(obj: JSONObject, key: String): Long {
