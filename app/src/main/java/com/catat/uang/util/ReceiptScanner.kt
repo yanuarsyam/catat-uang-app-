@@ -101,13 +101,11 @@ object ReceiptScanner {
     }
 
     private fun cleanOcrForPrompt(raw: String): String {
+        val junkRegex = Regex("^[-=*_~.#]{3,}$")
         val cleaned = raw.lines()
             .map { it.trim() }
-            .filter { line ->
-                line.isNotEmpty() && !line.matches(Regex("^[-=*_~.#]{3,}$"))
-            }
-            .joinToString("
-")
+            .filter { line -> line.isNotEmpty() && !junkRegex.matches(line) }
+            .joinToString("\n")
         return if (cleaned.length > 1400) cleaned.take(1400) else cleaned
     }
 
