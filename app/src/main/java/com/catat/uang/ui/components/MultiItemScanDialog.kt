@@ -1,5 +1,7 @@
 package com.catat.uang.ui.components
 
+import com.catat.uang.ui.components.KeepScreenOn
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -33,6 +35,7 @@ fun MultiItemScanDialog(
     onSaveSingleTotal: () -> Unit,
     onSaveSplitItems: (accountId: Long, chosenItems: List<Pair<ParsedReceiptItem, Long>>) -> Unit
 ) {
+    KeepScreenOn(enabled = true)
     var selectedAccount by remember(accounts) { mutableStateOf(accounts.firstOrNull()) }
     var accExpanded by remember { mutableStateOf(false) }
 

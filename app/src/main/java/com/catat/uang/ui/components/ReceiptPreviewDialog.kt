@@ -1,5 +1,7 @@
 package com.catat.uang.ui.components
 
+import com.catat.uang.ui.components.KeepScreenOn
+
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -36,6 +38,7 @@ fun ReceiptPreviewDialog(
     formatter: NumberFormat,
     onDismiss: () -> Unit
 ) {
+    KeepScreenOn(enabled = true)
     val bitmap = remember(item.receiptPath) {
         val path = item.receiptPath
         if (!path.isNullOrBlank() && File(path).exists()) {

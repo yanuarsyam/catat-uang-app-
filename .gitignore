@@ -1,1 +1,8 @@
 *.keystore
+
+git add .gitignore \
+  app/src/main/java/com/catat/uang/ui/components/KeepScreenOn.kt \
+  app/src/main/java/com/catat/uang/ui/components/MultiItemScanDialog.kt \
+  app/src/main/java/com/catat/uang/ui/components/ReceiptPreviewDialog.kt
+git commit -m "feat: jaga layar tetap menyala saat dialog scan struk aktif"
+git push origin main
