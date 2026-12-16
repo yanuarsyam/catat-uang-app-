@@ -2,21 +2,22 @@ package com.catat.uang.util
 
 import android.content.Context
 import android.net.Uri
-import com.google.ai.edge.litertlm.Backend
-import com.google.ai.edge.litertlm.ConversationConfig
-import com.google.ai.edge.litertlm.Engine
-import com.google.ai.edge.litertlm.EngineConfig
-import com.google.ai.edge.litertlm.Message
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.util.concurrent.Executors
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import kotlin.coroutines.resume
+import kotlin.math.min
 
 data class ParsedReceiptItem(
     val name: String,
@@ -32,17 +33,18 @@ data class ParsedReceipt(
 )
 
 object ReceiptScanner {
-    private var cachedEngine: Engine? = null
-    private var cachedModelPath: String? = null
-    private var cachedBackendLabel: String = "LiteRT-LM"
-    private val engineLock = Any()
-
     private const val PREF_NAME = "catat_uang_prefs"
     private const val KEY_GEMINI = "gemini_api_key"
     private const val KEY_MODEL_PATH = "local_llm_model_path"
-    private const val DEFAULT_MODEL_PATH = "/storage/emulated/0/Download/Qwen3-0.6B.litertlm"
+    private const val DEFAULT_MODEL_PATH = ""
 
-    private val llmExecutor = Executors.newSingleThreadExecutor()
+    // Model utama di urutan pertama, diikuti cadangan model cloud
+    private val CLOUD_MODELS = listOf(
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash-lite"
+    )
 
     fun getApiKey(context: Context): String {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -72,19 +74,20 @@ object ReceiptScanner {
     ): ParsedReceipt = withContext(Dispatchers.IO) {
         val ocrText = runMlKitOcr(context, uri)
         if (ocrText.isBlank()) {
-            return@withContext ParsedReceipt(0L, "Struk", "LLM Lokal (OCR kosong)")
+            return@withContext ParsedReceipt(0L, "Struk", "Cloud (OCR kosong)")
         }
 
-        val modelFile = File(getModelPath(context))
-        if (modelFile.exists() && modelFile.length() > 0L) {
-            val parsed = runLocalLlmJson(modelFile.absolutePath, ocrText, availableCategories)
-            if (parsed != null && parsed.totalAmount > 0L) {
-                return@withContext parsed
-            }
-            return@withContext parseRegexFallback(ocrText, "Regex (LLM gagal/kosong)")
+        val apiKey = getApiKey(context)
+        if (apiKey.isBlank()) {
+            return@withContext parseRegexFallback(ocrText, "Regex (API Key kosong)")
         }
 
-        parseRegexFallback(ocrText, "Regex (Model belum ada)")
+        val cloudParsed = runCloudGeminiChain(apiKey, ocrText, availableCategories)
+        if (cloudParsed != null && (cloudParsed.totalAmount > 0L || cloudParsed.items.isNotEmpty())) {
+            return@withContext cloudParsed
+        }
+
+        parseRegexFallback(ocrText, "Regex (Cloud gagal/offline)")
     }
 
     private suspend fun runMlKitOcr(context: Context, uri: Uri): String {
@@ -101,67 +104,16 @@ object ReceiptScanner {
     }
 
     private fun cleanOcrForPrompt(raw: String): String {
-        val junkRegex = Regex("^[-=*_~.#]{3,}$")
+        val junkRegex = Regex("^[-=*_.~#]{3,}$")
         val cleaned = raw.lines()
             .map { it.trim() }
             .filter { line -> line.isNotEmpty() && !junkRegex.matches(line) }
             .joinToString("\n")
-        return if (cleaned.length > 1400) cleaned.take(1400) else cleaned
+        return if (cleaned.length > 1800) cleaned.take(1800) else cleaned
     }
 
-    private fun getOrCreateEngine(modelPath: String): Pair<Engine, String>? {
-        synchronized(engineLock) {
-            val existing = cachedEngine
-            if (existing != null && cachedModelPath == modelPath) {
-                return existing to cachedBackendLabel
-            }
-
-            if (existing != null) {
-                try { existing.close() } catch (_: Throwable) {}
-                cachedEngine = null
-                cachedModelPath = null
-            }
-
-            val cachePath = File(modelPath).parentFile?.let {
-                File(it, "litert_cache").apply { mkdirs() }.path
-            }
-
-            val candidates = listOf(
-                Backend.GPU() to "LiteRT-LM GPU",
-                Backend.CPU() to "LiteRT-LM CPU"
-            )
-
-            for ((backend, label) in candidates) {
-                try {
-                    val config = EngineConfig(
-                        modelPath = modelPath,
-                        backend = backend,
-                        cacheDir = cachePath
-                    )
-                    val eng = Engine(config)
-                    eng.initialize()
-                    cachedEngine = eng
-                    cachedModelPath = modelPath
-                    cachedBackendLabel = label
-                    return eng to label
-                } catch (_: Throwable) {
-                    // Coba kandidat backend berikutnya
-                }
-            }
-            return null
-        }
-    }
-
-    private fun resetCachedEngine() {
-        synchronized(engineLock) {
-            try { cachedEngine?.close() } catch (_: Throwable) {}
-            cachedEngine = null
-            cachedModelPath = null
-        }
-    }
-
-    private fun runLocalLlmJson(
-        modelPath: String,
+    private fun runCloudGeminiChain(
+        apiKey: String,
         ocrText: String,
         availableCategories: List<String>
     ): ParsedReceipt? {
@@ -169,61 +121,148 @@ object ReceiptScanner {
         if (compactOcr.isBlank()) return null
 
         val categoryHint = if (availableCategories.isNotEmpty()) {
-            "Kategori: ${availableCategories.joinToString(", ")}."
+            "Gunakan kategori yang paling sesuai dari daftar berikut jika cocok: ${availableCategories.joinToString(", ")}."
         } else {
             ""
         }
 
         val prompt = """
-            Ubah struk berikut ke JSON valid satu baris tanpa penjelasan.
-            Format: {"merchant":"toko","items":[{"name":"item","price":10000,"suggestedCategory":"kategori"}],"total":10000}
+            Ekstrak data struk belanja berikut menjadi JSON valid satu baris saja tanpa markdown atau penjelasan tambahan.
+            Format: {"merchant":"nama_toko","items":[{"name":"nama_item","price":10000,"suggestedCategory":"kategori"}],"total":10000}
             $categoryHint
-            Struk:
+            Teks struk:
             $compactOcr
         """.trimIndent()
 
-        val (eng, engineLabel) = getOrCreateEngine(modelPath) ?: return null
+        for (model in CLOUD_MODELS) {
+            try {
+                val rawText = callGeminiGenerateContent(apiKey, model, prompt) ?: continue
+                val parsed = parseReceiptJson(rawText, "Gemini Cloud ($model)")
+                if (parsed != null && (parsed.totalAmount > 0L || parsed.items.isNotEmpty())) {
+                    return parsed
+                }
+            } catch (_: Exception) {
+                // Lanjut ke model cadangan berikutnya di CLOUD_MODELS
+            }
+        }
+        return null
+    }
+
+    private fun callGeminiGenerateContent(
+        apiKey: String,
+        model: String,
+        prompt: String
+    ): String? {
+        val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$encodedKey"
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 25_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+        }
+
+        val payload = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", prompt))
+                    )
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("temperature", 0.1)
+                    put("responseMimeType", "application/json")
+                }
+            )
+        }
 
         return try {
-            eng.createConversation(ConversationConfig()).use { conv ->
-                val resp = conv.sendMessage(Message.of(prompt))
-                val raw = resp.toString()
-                val startIdx = raw.indexOf('{')
-                val endIdx = raw.lastIndexOf('}')
-                if (startIdx >= 0 && endIdx > startIdx) {
-                    val obj = JSONObject(raw.substring(startIdx, endIdx + 1))
-                    val merchant = obj.optString("merchant", "Belanja").ifBlank { "Belanja" }
-                    val itemsArr = obj.optJSONArray("items")
-                    val items = mutableListOf<ParsedReceiptItem>()
+            OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
 
-                    if (itemsArr != null) {
-                        for (i in 0 until itemsArr.length()) {
-                            val item = itemsArr.optJSONObject(i) ?: continue
-                            val name = item.optString("name", "").trim()
-                            val price = parseAmount(item, "price")
-                            val cat = item.optString("suggestedCategory", "Lainnya").ifBlank { "Lainnya" }
-                            if (name.isNotEmpty() && price > 0L) {
-                                items.add(ParsedReceiptItem(name = name, amount = price, suggestedCategory = cat))
-                            }
-                        }
-                    }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.let { s ->
+                BufferedReader(InputStreamReader(s, "UTF-8")).use { it.readText() }
+            }.orEmpty()
 
-                    val total = if (items.isNotEmpty()) items.sumOf { it.amount } else parseAmount(obj, "total")
-                    if (items.isNotEmpty() || total > 0L) {
-                        return ParsedReceipt(
-                            merchant = merchant,
-                            totalAmount = total,
-                            items = items,
-                            sourceEngine = engineLabel
-                        )
-                    }
+            if (code !in 200..299 || body.isBlank()) {
+                return null
+            }
+
+            extractTextFromGeminiResponse(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun extractTextFromGeminiResponse(responseBody: String): String? {
+        val root = JSONObject(responseBody)
+        val candidates = root.optJSONArray("candidates") ?: return null
+        if (candidates.length() == 0) return null
+        val content = candidates.optJSONObject(0)?.optJSONObject("content") ?: return null
+        val parts = content.optJSONArray("parts") ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val partText = parts.optJSONObject(i)?.optString("text", "").orEmpty()
+            if (partText.isNotEmpty()) {
+                sb.append(partText)
+            }
+        }
+        return sb.toString().takeIf { it.isNotBlank() }
+    }
+
+    private fun parseReceiptJson(raw: String, sourceLabel: String): ParsedReceipt? {
+        val cleaned = raw
+            .replace("```json", "", ignoreCase = true)
+            .replace("```", "")
+            .trim()
+        val startIdx = cleaned.indexOf('{')
+        val endIdx = cleaned.lastIndexOf('}')
+        if (startIdx < 0 || endIdx <= startIdx) return null
+
+        val obj = JSONObject(cleaned.substring(startIdx, endIdx + 1))
+        val merchant = obj.optString("merchant", "Belanja").trim().ifBlank { "Belanja" }
+        val itemsArr = obj.optJSONArray("items")
+        val items = mutableListOf<ParsedReceiptItem>()
+
+        if (itemsArr != null) {
+            for (i in 0 until itemsArr.length()) {
+                val item = itemsArr.optJSONObject(i) ?: continue
+                val name = item.optString("name", "").trim()
+                val price = parseAmount(item, "price")
+                val cat = item.optString("suggestedCategory", "Lainnya").trim().ifBlank { "Lainnya" }
+                if (name.isNotEmpty() && price > 0L) {
+                    items.add(ParsedReceiptItem(name = name, amount = price, suggestedCategory = cat))
                 }
             }
-            null
-        } catch (_: Throwable) {
-            resetCachedEngine()
-            null
         }
+
+        val parsedTotal = parseAmount(obj, "total")
+        val total = if (parsedTotal > 0L) {
+            parsedTotal
+        } else if (items.isNotEmpty()) {
+            items.sumOf { it.amount }
+        } else {
+            0L
+        }
+
+        if (items.isEmpty() && total <= 0L) return null
+
+        return ParsedReceipt(
+            totalAmount = total,
+            merchant = merchant,
+            sourceEngine = sourceLabel,
+            items = items
+        )
     }
 
     private fun parseAmount(obj: JSONObject, key: String): Long {
@@ -242,15 +281,17 @@ object ReceiptScanner {
         for (i in lines.indices) {
             val u = lines[i].uppercase()
             if (u.contains("TOTAL") && !u.contains("SUB") && !u.contains("HEMAT")) {
-                total = rx.findAll(lines.subList(i, minOf(i + 2, lines.size)).joinToString(" "))
+                total = rx.findAll(lines.subList(i, min(i + 2, lines.size)).joinToString(" "))
                     .mapNotNull { it.value.replace(".", "").replace(",", "").toLongOrNull() }
-                    .filter { it in 500L..500_000_000L }.maxOrNull()
+                    .filter { it in 500L..500_000_000L }
+                    .maxOrNull()
                 if (total != null) break
             }
         }
         val fb = rx.findAll(raw)
             .mapNotNull { it.value.replace(".", "").replace(",", "").toLongOrNull() }
-            .filter { it in 500L..500_000_000L }.maxOrNull() ?: 0L
+            .filter { it in 500L..500_000_000L }
+            .maxOrNull() ?: 0L
         return ParsedReceipt(total ?: fb, merchant, label)
     }
 }
